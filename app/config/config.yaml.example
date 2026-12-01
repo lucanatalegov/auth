@@ -18,6 +18,7 @@ version:
   patch: ""
 
 logging:
+  # DEBUG | INFO | WARNING | ERROR | CRITICAL — sovrascrivibile con env AUTH_LOG_LEVEL
   level: "DEBUG"
   # Cartella di log: RELATIVA alla root del progetto oppure ASSOLUTA
   # (es. "/var/log/sportello")
@@ -27,7 +28,12 @@ logging:
   # Rotazione sicura fra worker gunicorn (concurrent-log-handler)
   max_bytes: 5242880
   backup_count: 5
-  # Se false, disabilita la scrittura dei log su stdout/console
+  # Se false, nessun log su file (es. Kubernetes: solo stdout, letto da
+  # Grafana Alloy). Sovrascrivibile con env AUTH_LOG_FILE_ENABLED=true|false.
+  file_log_enabled: true
+  # Se false, disabilita la scrittura dei log su stdout/console.
+  # Sovrascrivibile con env AUTH_LOG_CONSOLE_ENABLED=true|false.
+  # Se entrambi false, la console viene riattivata d'ufficio.
   console_enabled: true
 
 rate_limit:
@@ -122,11 +128,22 @@ otp2fa:
   save_qr_to_disk: false
 
 postgres:
-  host: "<db-host>"
+  # Parametri di connessione: in sviluppo e produzione arrivano da variabili
+  # d'ambiente, che hanno PRIORITÀ su questi valori (vedi app/config/__init__.py):
+  #   AUTH_DB_HOST, AUTH_DB_PORT, AUTH_DB_NAME, AUTH_DB_USER
+  #   AUTH_DB_PASSWORD_FILE  → percorso del FILE che contiene la password
+  #                            (es. /run/secrets/auth_db_password)
+  # Docker Compose: .env + secrets/auth_db_password.txt (vedi .env.example).
+  # Kubernetes: env del Deployment + Secret montato come file.
+  # I valori qui sotto valgono solo se la variabile corrispondente non è
+  # impostata (es. avvio con run.py senza variabili). Non scrivere la password
+  # in questo file: config.yaml viene copiato dentro l'immagine Docker.
+  # Se un parametro obbligatorio resta vuoto, l'app non parte (ConfigError).
+  host: ""
   port: 5432
-  database: "<db-name>"
-  user: "<db-user>"
-  password: "<db-password>"
+  database: ""
+  user: ""
+  password: ""
   # min=1/max=3 per processo worker (era 5/10) — ogni worker gunicorn "sync"
   # gestisce una sola richiesta alla volta e ogni funzione che tocca il DB
   # apre/rilascia la propria connessione in modo sequenziale, mai annidato
@@ -186,14 +203,14 @@ health:
   soap_check_login: "<login-di-test>"
 
 soap:
-  endpoint_url: "<url-endpoint-soap>"
+  endpoint_url: "https://www.ilportaledellautomobilista.it/PrenotaPatente-ws/services/permessoProvvisorioGuida/stampaPermessoProvvisorio"
   headers:
     Content-Type: "text/xml"
   verify_ssl: false
   timeout_seconds: 30
   template_file: "templates/checkuser.template.xml"
-  token_login: "<token-login>"
-  token_password: "<token-password>"
+  token_login: "_MYLOGIN_"
+  token_password: "_MYPASSWORD_"
   #auth_error_string: "Errore durante l'autenticazione"
   auth_error_string1: "Errore durante l'autenticazione: matricola"
   auth_error_string2: "Errore durante l'autenticazione: credenziali non valide"

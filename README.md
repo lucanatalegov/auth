@@ -1,4 +1,4 @@
-# Auth API — v1.2.3
+# Auth API — v1.2.4
 
 Web service REST di autenticazione con Flask e OpenAPI.
 
@@ -29,6 +29,146 @@ non copre solo `/credential/verify*` via SOAP ma anche i 7 endpoint `/otp/*` —
 "2FA" sotto):
 > **Auth API — Autenticazione & 2FA**
 > Autenticazione SOAP (con fallback su cache locale) e 2FA (TOTP app / HOTP mail).
+
+## Variabili d'ambiente — riepilogo (v1.2.4)
+
+### Lette dall'applicazione (priorità su `config.yaml`)
+
+Se non impostate, vale il valore di `config.yaml`. Codice: `app/config/__init__.py`.
+
+| Variabile | Sostituisce | Valori / esempio | Default | Dettagli |
+|---|---|---|---|---|
+| `AUTH_CONFIG_FILE` | l'intero `app/config/config.yaml` dell'immagine | `/etc/auth-api/config.yaml` (**percorso del file**) | — (file interno) | [config.yaml esterno](#configyaml-esterno--auth_config_file-v124) |
+| `AUTH_DB_HOST` | `postgres.host` | `mit4medb01` | — (obbligatoria*) | [Parametri database](#parametri-database--variabili-dambiente--password-da-file-v124) |
+| `AUTH_DB_PORT` | `postgres.port` | `5432` | `5432` | idem |
+| `AUTH_DB_NAME` | `postgres.database` | `db_auth` | — (obbligatoria*) | idem |
+| `AUTH_DB_USER` | `postgres.user` | `auth` | — (obbligatoria*) | idem |
+| `AUTH_DB_PASSWORD_FILE` | `postgres.password` | `/run/secrets/auth_db_password` (**percorso del file**, non la password) | — (obbligatoria*) | idem |
+| `AUTH_LOG_LEVEL` | `logging.level` | `DEBUG`/`INFO`/`WARNING`/`ERROR`/`CRITICAL` | `INFO` | [Destinazioni: file e/o stdout](#destinazioni-file-eo-stdout-v124) |
+| `AUTH_LOG_FILE_ENABLED` | `logging.file_log_enabled` | `true`/`false` (anche `1/0`, `yes/no`, `on/off`) | `true` | idem |
+| `AUTH_LOG_CONSOLE_ENABLED` | `logging.console_enabled` | come sopra | `true` | idem |
+
+\* Obbligatorie perché `config.yaml` ha i campi DB vuoti. Valori mancanti o non validi
+bloccano l'avvio (`ConfigError`).
+
+### Lette solo da Docker (non dall'applicazione)
+
+| Variabile | Usata da | Effetto | Default |
+|---|---|---|---|
+| `PORT` | `Dockerfile` (CMD gunicorn, HEALTHCHECK), `docker-compose.yml` (build arg + porta pubblicata) | porta di ascolto nel container | `3002` |
+| `IMAGE_NAME` | `docker-compose.yml` | nome dell'immagine | `auth-api` |
+| `VERSION_TAG` | `docker-compose.yml` | tag dell'immagine | `v1.2.4` |
+| `UID` / `GID` | `docker-compose.yml` (build arg) | utente `authapi` del container; deve combaciare con l'owner di `LOG_DIR` sull'host | `1000` / `1000` |
+| `LOG_DIR` | `docker-compose.yml` | cartella host montata su `/var/log/mit4me/auth` | `./log-host` |
+| `HEALTHCHECK_INTERVAL` | `docker-compose.yml` | intervallo fra due check di `GET /health` | `30s` |
+| `HEALTHCHECK_TIMEOUT` | `docker-compose.yml` | timeout di un singolo check | `5s` |
+| `HEALTHCHECK_START_PERIOD` | `docker-compose.yml` | tolleranza all'avvio (fallimenti non conteggiati) | `10s` |
+| `HEALTHCHECK_RETRIES` | `docker-compose.yml` | fallimenti consecutivi prima di `unhealthy` | `3` |
+| `GUNICORN_WORKERS` | `docker-compose-prod.yaml` (`command:`) | numero di worker gunicorn | `8` |
+
+Con `docker compose` vanno in `.env` (vedi `.env.example`). `docker stack deploy` non
+legge `.env` per l'interpolazione `${VAR}` (va sourcato a mano, vedi Deploy). Su
+Kubernetes le variabili Docker non servono: porta, healthcheck e repliche si configurano
+nei manifest.
+
+## config.yaml esterno — `AUTH_CONFIG_FILE` (v1.2.4)
+
+`app/config/config.yaml` viene copiato nell'immagine al build. Per usarne un altro senza
+ricostruire l'immagine, si monta un file esterno e se ne indica il percorso in
+`AUTH_CONFIG_FILE` (`app/config/__init__.py::load_config()`):
+
+- il file esterno **sostituisce per intero** quello interno (nessun merge chiave per
+  chiave): deve essere completo, partendo da `config.yaml.example`;
+- le variabili `AUTH_DB_*` / `AUTH_LOG_*` restano comunque applicate **sopra** il file
+  caricato, interno o esterno;
+- variabile non impostata → file interno, come prima;
+- **fail-fast**: variabile impostata ma file assente, oppure YAML non valido → l'app non
+  parte (`ConfigError`), invece di ricadere in silenzio sul file interno;
+- percorso relativo → risolto dalla root del progetto (utile con `run.py`);
+- all'avvio la riga di log `Configurazione caricata` riporta il file realmente usato
+  (`context.config_file.path` / `.source`).
+
+Docker Compose:
+```yaml
+environment:
+  AUTH_CONFIG_FILE: "/etc/auth-api/config.yaml"
+volumes:
+  - ./config-ext/config.yaml:/etc/auth-api/config.yaml:ro
+```
+
+Kubernetes (bozza) — ConfigMap montata come file:
+```yaml
+env:
+  - { name: AUTH_CONFIG_FILE, value: "/etc/auth-api/config.yaml" }
+volumeMounts:
+  - { name: app-config, mountPath: /etc/auth-api, readOnly: true }
+# volumes:
+#   - name: app-config
+#     configMap: { name: auth-api-config }   # chiave: config.yaml
+# kubectl create configmap auth-api-config --from-file=config.yaml=./config-ext/config.yaml
+```
+
+Come per il file interno, la configurazione è letta **solo all'avvio**: dopo aver
+modificato il file esterno (o la ConfigMap) serve un riavvio del container/pod.
+
+## Parametri database — variabili d'ambiente + password da file (v1.2.4)
+
+I parametri di connessione a PostgreSQL arrivano da variabili d'ambiente, che hanno
+**priorità** sulla sezione `postgres:` di `config.yaml` (`app/config/__init__.py::_apply_db_env()`):
+
+| Variabile | Sostituisce | Esempio |
+|---|---|---|
+| `AUTH_DB_HOST` | `postgres.host` | `mit4medb01` |
+| `AUTH_DB_PORT` | `postgres.port` | `5432` |
+| `AUTH_DB_NAME` | `postgres.database` | `db_auth` |
+| `AUTH_DB_USER` | `postgres.user` | `auth` |
+| `AUTH_DB_PASSWORD_FILE` | `postgres.password` | `/run/secrets/auth_db_password` |
+
+- **La password non ha una variabile diretta**: si passa sempre come **file**, il cui
+  percorso è in `AUTH_DB_PASSWORD_FILE`. Stesso percorso nel container in sviluppo
+  (secret di Docker Compose) e in produzione (Secret Kubernetes montato come file).
+  BOM e a capo finali nel file sono ignorati; un percorso relativo è risolto dalla root
+  del progetto (utile con `run.py` sull'host).
+- Variabile non impostata → vale il valore di `config.yaml` (compatibilità con `run.py`
+  e con il deploy Swarm esistente).
+- **Fail-fast**: se `host`/`database`/`user`/`password` restano vuoti (o al segnaposto
+  `<...>`), se il file della password manca o è vuoto, o se la porta non è un numero,
+  l'app **non parte** (`ConfigError`, messaggio sullo stderr del container).
+- All'avvio una riga di log `Parametri PostgreSQL: sorgenti` indica da dove arriva ogni
+  parametro (`env`, `file`, `config.yaml`) — mai il valore della password.
+
+File locali (esclusi da git): `.env` (copia di `.env.example`) e
+`secrets/auth_db_password.txt` (solo la password, vedi `secrets/README.md`).
+
+Kubernetes (bozza):
+```yaml
+env:
+  - { name: AUTH_DB_HOST,          value: "mit4medb01" }
+  - { name: AUTH_DB_NAME,          value: "db_auth" }
+  - { name: AUTH_DB_USER,          value: "auth" }
+  - { name: AUTH_DB_PASSWORD_FILE, value: "/run/secrets/auth_db_password" }
+volumeMounts:
+  - { name: db-secret, mountPath: /run/secrets, readOnly: true }
+# volumes:
+#   - name: db-secret
+#     secret: { secretName: auth-api-db }   # chiave: auth_db_password
+```
+
+## Sviluppo con Docker — `docker-compose.dev.yml`
+
+```powershell
+Copy-Item .env.example .env                       # parametri DB
+Set-Content -Path secrets\auth_db_password.txt -Value 'LA-PASSWORD' -NoNewline -Encoding utf8
+mkdir log-host
+docker compose -f docker-compose.dev.yml up --build   # prima volta / dopo modifiche a requirements o Dockerfile
+docker compose -f docker-compose.dev.yml restart      # dopo modifiche a config.yaml o alla password
+docker compose -f docker-compose.dev.yml up           # dopo modifiche a .env (ricrea il container)
+```
+La cartella del progetto è montata in `/app` e gira il dev server Flask con auto-reload
+(`flask --debug`): le modifiche ai `.py` sono applicate al salvataggio, senza rebuild.
+Porta pubblicata solo su `127.0.0.1:3002` (il debugger Flask permette di eseguire codice).
+Il container resta in UTC come in produzione. ⚠️ `restart` non rilegge `.env`: dopo una
+modifica a `.env` serve `up` (ricrea il container).
 
 ---
 
@@ -179,11 +319,20 @@ L'invio SMTP non è misurato (resta `0`).
 sia path assoluti (es. `"/var/log/sportello"`). La cartella viene creata
 automaticamente se non esiste.
 
-### Disabilitare lo stdout
+### Destinazioni: file e/o stdout (v1.2.4)
 
-Impostare `logging.console_enabled: false` per scrivere i log solo su file,
-senza output su console. Utile in produzione con supervisori di processo
-(systemd, supervisord) che già catturano e gestiscono lo stdout altrove.
+| Chiave `logging:` | Variabile d'ambiente (priorità) | Default | Effetto |
+|---|---|---|---|
+| `level` | `AUTH_LOG_LEVEL` | `INFO` | `DEBUG`/`INFO`/`WARNING`/`ERROR`/`CRITICAL` (anche minuscolo, `WARN` = `WARNING`); un valore non valido blocca l'avvio |
+| `file_log_enabled` | `AUTH_LOG_FILE_ENABLED` | `true` | log su file in `logging.dir` (con `false` la cartella non viene creata) |
+| `console_enabled` | `AUTH_LOG_CONSOLE_ENABLED` | `true` | log su **stdout** (fino alla v1.2.3 era stderr) |
+
+Valori ammessi: `true/false`, `1/0`, `yes/no`, `on/off`; un altro valore blocca l'avvio.
+Se sono entrambi `false`, la console viene riattivata d'ufficio con un warning.
+
+In produzione su Kubernetes: `AUTH_LOG_FILE_ENABLED=false`. I log escono solo su stdout,
+una riga JSON per evento, e li raccoglie Grafana Alloy. Le variabili d'ambiente
+evitano di dover ricostruire l'immagine, perché `config.yaml` è copiato dentro.
 
 ---
 
@@ -817,7 +966,7 @@ rate-limit, per coerenza con gli endpoint di autenticazione).
 locale/dev. `docker-compose-prod.yaml` è uno stack multi-servizio (nginx
 `authmanager` su `5005:80`, `oldotpapi`, `robot4meV1api1`, `auth-api` sulla
 porta reale **3000**) su rete Swarm esterna `produzione`. Le variabili
-`GUNICORN_WORKERS`/`HEALTHCHECK_*` descritte sotto vanno impostate lì per
+`GUNICORN_WORKERS`/`HEALTHCHECK_*` (vedi "Variabili d'ambiente — riepilogo") vanno impostate lì per
 avere effetto reale, non su `docker-compose.yml`.
 
 ### Locale (singola macchina, sviluppo/test)
@@ -830,6 +979,8 @@ docker compose down
 Build e run in un solo passaggio: `docker-compose.yml` builda l'immagine dalla
 sezione `build:` ad ogni `up --build`. Variabili personalizzabili via `.env`
 nella stessa cartella: `IMAGE_NAME`, `VERSION_TAG`, `UID`, `GID`, `PORT`, `LOG_DIR`.
+Lo stesso `.env` contiene anche i parametri DB `AUTH_DB_*` (passati al container con
+`env_file:`) e serve `secrets/auth_db_password.txt` — vedi "Parametri database" sopra.
 
 ### Cluster Swarm a 5 nodi (`mit4me01`..`mit4me05`)
 

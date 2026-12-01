@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
 #
 # Auth API — immagine Docker
-# Build:  docker build -t auth-api:1.2.3 .
-# Run:    docker run -p 3002:3002 auth-api:1.2.3
+# Build:  docker build -t auth-api:1.2.4 .
+# Run:    docker run -p 3002:3002 auth-api:1.2.4
 #
 # NOTA: al momento della stesura di questo Dockerfile, python:3.14.7 è una
 # versione molto recente — alcuni pacchetti in requirements.txt hanno
@@ -19,7 +19,7 @@
 # Immagine di partenza per QUESTO stage soltanto — "AS builder" gli dà un nome
 # richiamabile più sotto (COPY --from=builder), ma questo stage non finisce
 # nell'immagine finale: serve solo a compilare/scaricare i pacchetti.
-FROM python:3.14.7-slim AS builder
+FROM python:3.14.10-slim AS builder
 
 # build-essential = gcc/make/ecc., necessari se pip deve compilare da sorgente
 # un pacchetto che non ha una wheel precompilata per questa versione/architettura
@@ -57,10 +57,10 @@ RUN pip install --no-cache-dir --user -r requirements.txt gunicorn
 ########################################
 # Stage 2 — runtime: immagine finale, senza toolchain di compilazione
 ########################################
-# Si riparte da python:3.14.7-slim "pulita": build-essential/libpq-dev dello
+# Si riparte da python:3.14.10-slim "pulita": build-essential/libpq-dev dello
 # stage 1 non esistono qui, quindi non pesano sull'immagine che verrà
 # effettivamente distribuita/eseguita.
-FROM python:3.14.7-slim AS runtime
+FROM python:3.14.10-slim AS runtime
 
 # UID/GID dell'utente "authapi", personalizzabili in fase di build (default
 # 1000/1000 — verificato empiricamente essere anche quanto useradd assegna

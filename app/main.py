@@ -58,6 +58,12 @@ def create_app(config_path: str = None) -> OpenAPI:
 
     cfg = load_config(config_path)
     setup_logging(cfg)
+    # Quale config.yaml è attivo (interno all'immagine o esterno da AUTH_CONFIG_FILE)
+    log.info("Configurazione caricata", extra={"config_file": cfg.get("_config_file", {})})
+    # Da dove arriva ogni parametro DB (env AUTH_DB_* / file / config.yaml) —
+    # solo la sorgente, mai il valore della password.
+    log.info("Parametri PostgreSQL: sorgenti",
+             extra={"pg_sources": cfg["postgres"].get("_sources", {})})
     init_pools(cfg)   # init pool PostgreSQL
 
     if cfg.get("otp2fa", {}).get("debug_code", 0) == 2:

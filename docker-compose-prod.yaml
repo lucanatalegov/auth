@@ -114,7 +114,7 @@ services:
             restart_policy:
                 condition: on-failure
     auth-api:
-        image: auth-api:v1.2.3
+        image: auth-api:v1.2.4
         ports:
             - "3002:3000"
         # Sovrascrive il CMD del Dockerfile (gunicorn --workers 4 fisso) senza
@@ -130,7 +130,39 @@ services:
         # quindi il limite pratico e' la RAM per processo, non le 2 CPU:
         # partito a 8 worker, da verificare con "docker stats"/"docker
         # service ps" che la memoria non saturi i 2048M sopra.
-        command: ["sh", "-c", "exec gunicorn --workers ${GUNICORN_WORKERS:-8} --bind 0.0.0.0:${PORT:-3000} main:app"]
+        # $${PORT} (doppio $): espanso dalla shell DENTRO il container, non da
+        # "docker stack deploy" — così bind di gunicorn e healthcheck leggono
+        # la stessa variabile PORT (impostata sotto in environment:). Prima il
+        # bind usava ${PORT:-3000} della shell del manager, mentre l'healthcheck
+        # leggeva il PORT dell'immagine (3002 se buildata senza --port 3000).
+        command: ["sh", "-c", "exec gunicorn --workers ${GUNICORN_WORKERS:-8} --bind 0.0.0.0:$${PORT} main:app"]
+        # v1.2.4: config.yaml nell'immagine ha i parametri DB VUOTI — senza le
+        # variabili AUTH_DB_* e il secret della password l'app NON parte
+        # (ConfigError all'avvio). "docker stack deploy" non legge .env: i
+        # default qui sotto valgono salvo variabili esportate nella shell.
+        environment:
+            PORT: "${PORT:-3000}"
+            AUTH_DB_HOST: "${AUTH_DB_HOST:-mit4medb01}"
+            AUTH_DB_PORT: "${AUTH_DB_PORT:-5432}"
+            AUTH_DB_NAME: "${AUTH_DB_NAME:-db_auth}"
+            AUTH_DB_USER: "${AUTH_DB_USER:-auth}"
+            AUTH_DB_PASSWORD_FILE: "/run/secrets/auth_db_password"
+            # Opzionali (priorità su config.yaml), vedi README "Variabili d'ambiente":
+            # AUTH_LOG_LEVEL: "INFO"
+            # AUTH_LOG_FILE_ENABLED: "true"
+            # AUTH_LOG_CONSOLE_ENABLED: "true"
+            # AUTH_CONFIG_FILE: "/etc/auth-api/config.yaml"   # config.yaml esterno
+        # Password DB: Docker secret ESTERNO, creato una volta sola sul manager
+        # (la password non sta in nessun file accanto al compose):
+        #   printf '%s' 'LA_PASSWORD' | docker secret create auth_db_password -
+        # Leggibile solo dall'utente authapi (uid/gid 1000 di default
+        # nell'immagine: se buildata con --uid/--gid diversi, aggiornare qui).
+        secrets:
+            - source: auth_db_password
+              target: auth_db_password
+              uid: "1000"
+              gid: "1000"
+              mode: 0400
         volumes:
             - /var/log/mit4me/auth:/var/log/mit4me/auth
         networks:
@@ -161,4 +193,13 @@ services:
 networks:
     production:
         external: true
-        name: produzione 
+        name: produzione
+
+secrets:
+    # Creato a mano sul manager prima del deploy (vedi servizio auth-api).
+    # I secret Swarm sono immutabili: per cambiare password crearne uno con
+    # un nome nuovo (es. auth_db_password_v2), aggiornare "name:" qui e
+    # rilanciare "docker stack deploy".
+    auth_db_password:
+        external: true
+        name: auth_db_password

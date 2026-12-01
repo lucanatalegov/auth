@@ -888,6 +888,53 @@ Dettaglio in `README.md`, sezione Logging. Punti non ovvi:
 - **Mascheramento** nei body loggati: `password`, `secret`, `qr_code_base64` ovunque;
   `code` solo nelle richieste `/otp/*` (nelle risposte è l'esito).
 
+## Parametri DB da variabili d'ambiente + password da file (v1.2.4, sessione 2026-12-01)
+
+Dettaglio in `README.md`, sezione "Parametri database". Punti non ovvi:
+- `AUTH_DB_HOST/PORT/NAME/USER` + `AUTH_DB_PASSWORD_FILE` sovrascrivono `postgres:` di
+  `config.yaml` in `load_config()` (`_apply_db_env()`), quindi **tutti** i consumer di
+  `cfg["postgres"]` (db_pool, health) li vedono senza modifiche. Nomi col prefisso
+  `AUTH_DB_` per scelta esplicita dell'utente.
+- **La password passa solo da file**, mai da variabile diretta — scelta esplicita
+  dell'utente, sia in sviluppo (secret file di Docker Compose) sia in produzione
+  (Secret Kubernetes montato come file). Percorso nel container identico ovunque:
+  `/run/secrets/auth_db_password`. Non aggiungere un `AUTH_DB_PASSWORD` in chiaro.
+- **Fail-fast, non fail-open**: parametri mancanti/segnaposto `<...>`/file assente o vuoto
+  → `ConfigError` in `load_config()`, prima di `setup_logging()` (l'errore va sullo
+  stderr, non nel file di log). Prima di questa modifica, credenziali sbagliate facevano
+  solo fallire `init_pools()` in modo silenzioso (app su, `/health` DOWN).
+- `cfg["postgres"]["_sources"]` registra la provenienza di ogni parametro, loggata in
+  `create_app()` (mai il valore della password).
+- `config.yaml(.example)` ha ora `host/database/user/password` vuoti: con `run.py`
+  sull'host senza variabili l'app non parte finché non si impostano le `AUTH_DB_*`
+  (anche relative: `AUTH_DB_PASSWORD_FILE=secrets/auth_db_password.txt`).
+- `soap.token_login`/`token_password` **non sono credenziali**: sono i segnaposto
+  `_MYLOGIN_`/`_MYPASSWORD_` del template XML, sostituiti con login/password del client.
+  `soap.endpoint_url` è fisso (vedi `config.yaml.example`), non un segreto.
+- Produzione futura su **Kubernetes** (sostituirà Swarm): adattamenti (config in
+  ConfigMap/Secret, log su stdout, probe, registry) rimandati dall'utente.
+  `docker-compose-prod.yaml` (Swarm) aggiornato nella stessa sessione: `environment:`
+  con `AUTH_DB_*` (default `${VAR:-...}`, `stack deploy` non legge `.env`) + secret
+  Swarm **esterno** `auth_db_password` (da creare a mano sul manager con `docker secret
+  create`, uid/gid 1000, mode 0400). Corretto anche un disallineamento di porta
+  preesistente: il `command:` ora usa `$${PORT}` (espanso nel container) e `PORT` è in
+  `environment:` (default 3000), così bind gunicorn e healthcheck coincidono sempre.
+- **`AUTH_CONFIG_FILE`**: percorso di un `config.yaml` esterno (volume/ConfigMap) che
+  **sostituisce per intero** quello copiato nell'immagine — nessun merge, scelta per
+  prevedibilità. Le `AUTH_DB_*`/`AUTH_LOG_*` si applicano comunque sopra. Variabile
+  impostata ma file assente/YAML non valido → `ConfigError` (mai fallback silenzioso sul
+  file interno). Il file usato è loggato all'avvio (`Configurazione caricata`).
+- `logging.level` sovrascrivibile da `AUTH_LOG_LEVEL`, validato in `_apply_log_env()`:
+  un livello non valido ora blocca l'avvio (prima ricadeva in silenzio su INFO).
+- **Logging**: `logging.file_log_enabled` (nuovo, nome scelto dall'utente) e
+  `console_enabled`, entrambi sovrascrivibili da `AUTH_LOG_FILE_ENABLED`/
+  `AUTH_LOG_CONSOLE_ENABLED` (`_apply_log_env()`, parsing booleano stretto). Pensato per
+  Kubernetes + Grafana Alloy: solo stdout, nessun file. La console ora scrive su **stdout**
+  (prima stderr, default di `StreamHandler()`). Entrambi false → console forzata + warning.
+  I log di gunicorn (`gunicorn.error`, access log) restano in testo semplice su stderr, non JSON.
+- Sviluppo: `docker-compose.dev.yml` (bind-mount del progetto + `flask --debug`, porta
+  solo su `127.0.0.1`), `.env` + `secrets/auth_db_password.txt` esclusi da git.
+
 ## Comandi utili
 
 ```bash

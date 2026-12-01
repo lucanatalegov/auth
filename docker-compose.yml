@@ -60,7 +60,17 @@ services:
     # nodo da build.sh (docker load); se il pull dal registry di default
     # (Docker Hub) fallisce, Swarm ricade sulla cache locale del nodo, per
     # questo il tag DEVE già esistere lì prima del deploy.
-    image: "${IMAGE_NAME:-auth-api}:${VERSION_TAG:-v1.2.3}"
+    image: "${IMAGE_NAME:-auth-api}:${VERSION_TAG:-v1.2.4}"
+    # Parametri DB (AUTH_DB_HOST/PORT/NAME/USER, AUTH_DB_PASSWORD_FILE) da
+    # .env — vedi .env.example. Hanno priorità su config.yaml. Letto anche da
+    # "docker stack deploy" (a differenza dell'interpolazione ${VAR} sopra,
+    # env_file è applicato al servizio da entrambi gli strumenti).
+    env_file:
+      - .env
+    # Password DB come file in /run/secrets/auth_db_password (vedi "secrets:"
+    # in fondo e secrets/README.md) — stesso percorso del Secret Kubernetes.
+    secrets:
+      - auth_db_password
     ports:
       - "${PORT:-3002}:${PORT:-3002}"
     volumes:
@@ -88,6 +98,10 @@ services:
       # non direttamente navigabili da host. Per usarla: commenta la riga
       # sopra, scommenta questa e la sezione "volumes:" in fondo al file.
       # - auth-api-logs:/var/log/mit4me/auth
+      # config.yaml esterno al posto di quello copiato nell'immagine: montare
+      # il file e impostare AUTH_CONFIG_FILE=/etc/auth-api/config.yaml in .env
+      # (su Swarm il file deve esistere su ogni nodo, oppure usare un "configs:").
+      # - ./config-ext/config.yaml:/etc/auth-api/config.yaml:ro
     # "restart:" (sintassi Compose classica) è ignorato da "docker stack
     # deploy" — resta qui solo per "docker compose" locale. Su Swarm è
     # "deploy.restart_policy" sotto a governare il riavvio automatico.
@@ -125,3 +139,10 @@ services:
 
 # volumes:
 #   auth-api-logs:
+
+secrets:
+  auth_db_password:
+    # File locale con la sola password DB (NON su git, vedi secrets/README.md).
+    # Su Swarm: letto da "docker stack deploy" sul nodo manager e distribuito
+    # come Docker secret ai task, montato in /run/secrets/auth_db_password.
+    file: ./secrets/auth_db_password.txt

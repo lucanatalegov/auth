@@ -15,7 +15,10 @@
 #    - logging.dir può essere un path ASSOLUTO o relativo alla root
 #      del progetto.
 #    - logging.console_enabled (bool, default True): se False,
-#      nessun log su stdout — solo file.
+#      nessun log su stdout — solo file. Env: AUTH_LOG_CONSOLE_ENABLED.
+#    - logging.file_log_enabled (bool, default True): se False, nessun
+#      file di log (solo stdout, es. Kubernetes + Grafana Alloy).
+#      Env: AUTH_LOG_FILE_ENABLED. Entrambi false → console forzata.
 #    - Rotazione con ConcurrentRotatingFileHandler (concurrent-log-handler),
 #      non RotatingFileHandler: con piu' worker gunicorn sullo stesso file,
 #      quest'ultimo fa ruotare il file a ogni processo per conto proprio
@@ -31,6 +34,7 @@ import json
 import logging
 import os
 import re
+import sys
 from datetime import datetime, timezone
 
 import pytz
@@ -138,7 +142,8 @@ def setup_logging(cfg: dict) -> None:
       filename         — nome file di log (default api-auth.log)
       max_bytes        — dimensione massima per file (rotazione)
       backup_count     — numero massimo di file ruotati conservati
-      console_enabled  — bool, default True
+      console_enabled  — bool, default True (stdout)
+      file_log_enabled — bool, default True
 
     Applica RequestIdFilter a tutti gli handler per includere il
     campo request_id in ogni riga di log.
@@ -146,11 +151,13 @@ def setup_logging(cfg: dict) -> None:
     log_cfg = cfg["logging"]
     level   = getattr(logging, log_cfg.get("level", "INFO").upper(), logging.INFO)
 
-    log_dir = _resolve_log_dir(log_cfg["dir"], cfg.get("_root", "."))
-    os.makedirs(log_dir, exist_ok=True)
-
-    filename = log_cfg.get("filename", "api-auth.log")
-    log_path = os.path.join(log_dir, filename)
+    # Già normalizzati a bool da load_config() (anche da env AUTH_LOG_*)
+    file_log_enabled = bool(log_cfg.get("file_log_enabled", True))
+    console_enabled  = bool(log_cfg.get("console_enabled", True))
+    forced_console   = False
+    if not file_log_enabled and not console_enabled:
+        # Nessun log del tutto non è mai voluto: si tiene almeno la console.
+        console_enabled = forced_console = True
 
     formatter      = JsonFormatter()
     request_filter = RequestIdFilter()
@@ -159,32 +166,48 @@ def setup_logging(cfg: dict) -> None:
     root.setLevel(level)
     root.handlers.clear()
 
-    # --- Handler su file (sempre attivo, rotazione sicura fra processi) ----
-    fh = ConcurrentRotatingFileHandler(
-        filename    = log_path,
-        maxBytes    = int(log_cfg.get("max_bytes",    5 * 1024 * 1024)),
-        backupCount = int(log_cfg.get("backup_count", 5)),
-        encoding    = "utf-8",
-    )
-    fh.setFormatter(formatter)
-    fh.setLevel(level)
-    fh.addFilter(request_filter)
-    root.addHandler(fh)
+    # --- Handler su file (disabilitabile, rotazione sicura fra processi) ---
+    # Con file_log_enabled=false la cartella non viene nemmeno creata
+    # (utile su Kubernetes con filesystem del container in sola lettura).
+    log_path = None
+    if file_log_enabled:
+        log_dir = _resolve_log_dir(log_cfg["dir"], cfg.get("_root", "."))
+        os.makedirs(log_dir, exist_ok=True)
+        log_path = os.path.join(log_dir, log_cfg.get("filename", "api-auth.log"))
 
-    # --- Handler su console (disabilitabile da config) ----------------------
-    console_enabled = bool(log_cfg.get("console_enabled", True))
+        fh = ConcurrentRotatingFileHandler(
+            filename    = log_path,
+            maxBytes    = int(log_cfg.get("max_bytes",    5 * 1024 * 1024)),
+            backupCount = int(log_cfg.get("backup_count", 5)),
+            encoding    = "utf-8",
+        )
+        fh.setFormatter(formatter)
+        fh.setLevel(level)
+        fh.addFilter(request_filter)
+        root.addHandler(fh)
+
+    # --- Handler su console/stdout (disabilitabile) -------------------------
+    # stdout (non stderr, default di StreamHandler): convenzione per i
+    # container, letto da "docker logs"/"kubectl logs" e da Grafana Alloy.
+    # Una riga JSON per evento, eccezioni incluse nel campo "exception".
     if console_enabled:
-        ch = logging.StreamHandler()
+        ch = logging.StreamHandler(sys.stdout)
         ch.setFormatter(formatter)
         ch.setLevel(level)
         ch.addFilter(request_filter)
         root.addHandler(ch)
 
-    logging.getLogger("authapi.utils.logger").info(
+    init_log = logging.getLogger("authapi.utils.logger")
+    init_log.info(
         "Logging inizializzato",
         extra={
-            "log_path":        log_path,
-            "log_dir_is_abs":  os.path.isabs(log_cfg["dir"]),
-            "console_enabled": console_enabled,
+            "log_path":         log_path,
+            "file_log_enabled": file_log_enabled,
+            "console_enabled":  console_enabled,
         },
     )
+    if forced_console:
+        init_log.warning(
+            "file_log_enabled e console_enabled entrambi false: "
+            "console riattivata d'ufficio per non perdere i log"
+        )

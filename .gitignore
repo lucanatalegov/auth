@@ -23,3 +23,14 @@ otp/
 
 # OS
 .DS_Store
+
+# Log locali dei container (docker-compose*.yml)
+log-host/
+
+# Parametri DB locali (AUTH_DB_*) e password — vedi .env.example
+.env
+secrets/*
+!secrets/README.md
+
+# config.yaml esterno (AUTH_CONFIG_FILE), specifico dell'ambiente
+config-ext/

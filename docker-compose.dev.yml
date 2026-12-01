@@ -1,0 +1,103 @@
+# ============================================================
+#  docker-compose.dev.yml — Auth API, SOLO sviluppo locale
+#
+#  Uso:
+#    docker compose -f docker-compose.dev.yml up --build   # prima volta / dopo modifiche a requirements.txt o Dockerfile
+#    docker compose -f docker-compose.dev.yml up            # avvii successivi
+#    docker compose -f docker-compose.dev.yml restart       # dopo modifiche a app/config/config.yaml
+#    docker compose -f docker-compose.dev.yml down
+#
+#  Differenze rispetto a docker-compose.yml:
+#    - la cartella del progetto è MONTATA in /app (non copiata): ogni modifica
+#      ai file .py è vista subito dal container;
+#    - gira il dev server Flask con auto-reload (non gunicorn): salvando un .py
+#      il processo si riavvia da solo;
+#    - config.yaml NON è hot-reloaded (letto una sola volta in create_app()):
+#      dopo averlo modificato serve "restart" (vedi sopra), non un rebuild.
+#
+#  Immagine/dipendenze: riusa lo stesso Dockerfile della produzione (stessa
+#  versione Python, stesse librerie), con un nome diverso per non
+#  sovrascrivere l'immagine di rilascio auth-api:v1.2.x.
+#
+#  NON usare in produzione (che gira su Kubernetes): il dev server Flask con
+#  --debug espone il debugger interattivo, per questo la porta è pubblicata
+#  solo su 127.0.0.1 (non raggiungibile da altre macchine della rete).
+#
+#  ⚠️ Fuso orario: il container resta in UTC come in produzione (nessuna
+#  variabile TZ impostata) — di proposito, i bug di fuso orario (vedi
+#  CLAUDE.md, sessione 2026-10-06) si riproducono solo così, non con run.py
+#  lanciato direttamente su Windows.
+#
+#  ⚠️ Dipendenze esterne REALI: con le credenziali di produzione in
+#  config.yaml, il container si collega al PostgreSQL reale e
+#  /credential/verify* contatta il SOAP esterno reale (vedi CLAUDE.md).
+# ============================================================
+
+name: auth-api-dev   # progetto separato: non interferisce con docker-compose.yml
+
+services:
+  auth-api:
+    build:
+      context: .
+    image: auth-api-dev:local
+    container_name: auth-api-dev
+    # Dev server Flask: --debug attiva auto-reload + debugger.
+    # Il reloader di Werkzeug controlla i file a polling (watchdog non è
+    # installato), quindi funziona anche con il bind-mount da Windows, dove
+    # le notifiche di modifica dei file non arrivano al container.
+    command: ["flask", "--app", "main", "run", "--host", "0.0.0.0", "--port", "3002", "--debug"]
+    ports:
+      - "127.0.0.1:3002:3002"
+    # Parametri DB (AUTH_DB_HOST/PORT/NAME/USER, AUTH_DB_PASSWORD_FILE):
+    # copiare .env.example in .env e compilarlo. Hanno priorità su config.yaml.
+    env_file:
+      - path: .env
+        required: true
+    environment:
+      PORT: "3002"            # letto dall'healthcheck
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+
+      # --- Variabili lette dall'applicazione (priorità su config.yaml) -------
+      # Di norma si impostano in .env. Scommentate qui, hanno priorità anche
+      # su .env (environment: vince su env_file:). Dettagli: README.md,
+      # sezione "Variabili d'ambiente — riepilogo".
+      #
+      # Configurazione
+      # AUTH_CONFIG_FILE: "/etc/auth-api/config.yaml"  # config.yaml ESTERNO: sostituisce per intero
+      #                                                # quello dell'immagine (montarlo sotto volumes:)
+      #
+      # Database (obbligatorie: in config.yaml i campi sono vuoti)
+      # AUTH_DB_HOST: "mit4medb01"            # server PostgreSQL
+      # AUTH_DB_PORT: "5432"                  # porta PostgreSQL (default 5432)
+      # AUTH_DB_NAME: "db_auth"               # nome del database
+      # AUTH_DB_USER: "auth"                  # utente PostgreSQL
+      # AUTH_DB_PASSWORD_FILE: "/run/secrets/auth_db_password"  # PERCORSO del file con la password (vedi secrets: sotto)
+      #
+      # Logging
+      # AUTH_LOG_LEVEL: "DEBUG"               # DEBUG | INFO | WARNING | ERROR | CRITICAL
+      # AUTH_LOG_FILE_ENABLED: "true"         # log su file in ./log-host (true/false)
+      # AUTH_LOG_CONSOLE_ENABLED: "true"      # log su stdout, visibili in "docker compose logs" (true/false)
+    # Password DB come file: montata in /run/secrets/auth_db_password,
+    # stesso percorso usato in produzione dal Secret Kubernetes.
+    secrets:
+      - auth_db_password
+    volumes:
+      # Codice sorgente live (inclusi app/config/config.yaml e templates/)
+      - ./:/app
+      # Log applicativi su host, stessa cartella di docker-compose.yml
+      # (logging.dir in config.yaml = /var/log/mit4me/auth)
+      - ./log-host:/var/log/mit4me/auth
+      # config.yaml esterno (con AUTH_CONFIG_FILE=/etc/auth-api/config.yaml):
+      # - ./config-ext/config.yaml:/etc/auth-api/config.yaml:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:3002/mit4me/auth/api/v1/health', timeout=3).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+    restart: "no"   # in sviluppo meglio vedere subito un crash che un riavvio in loop
+
+secrets:
+  auth_db_password:
+    file: ./secrets/auth_db_password.txt   # NON su git (vedi secrets/README.md)
